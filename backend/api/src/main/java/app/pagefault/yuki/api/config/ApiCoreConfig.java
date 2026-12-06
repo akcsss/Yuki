@@ -1,19 +1,33 @@
 package app.pagefault.yuki.api.config;
 
 import app.pagefault.yuki.agent.billing.CreditService;
+import app.pagefault.yuki.agent.context.ContextItemCodec;
 import app.pagefault.yuki.api.auth.AuthService;
 import app.pagefault.yuki.api.auth.JwtService;
 import app.pagefault.yuki.api.auth.PasswordHasher;
+import app.pagefault.yuki.api.conversation.ApiRunCancellationPort;
+import app.pagefault.yuki.api.conversation.ConversationService;
 import app.pagefault.yuki.common.crypto.CredentialCipher;
 import app.pagefault.yuki.common.redis.RedisKeys;
 import app.pagefault.yuki.domain.account.AdminAccountRepository;
 import app.pagefault.yuki.domain.account.UserAccountRepository;
 import app.pagefault.yuki.domain.account.UserSessionRepository;
+import app.pagefault.yuki.domain.agent.AgentRunRepository;
+import app.pagefault.yuki.domain.agent.ContextRepository;
+import app.pagefault.yuki.domain.agent.RunCancellationPort;
 import app.pagefault.yuki.domain.billing.CreditRepository;
 import app.pagefault.yuki.domain.catalog.ModelCatalogRepository;
+import app.pagefault.yuki.domain.conversation.ConversationRepository;
+import app.pagefault.yuki.domain.conversation.FolderRepository;
+import app.pagefault.yuki.domain.outbox.OutboxRepository;
 import app.pagefault.yuki.persistence.JooqAdminAccountRepository;
+import app.pagefault.yuki.persistence.JooqAgentRunRepository;
+import app.pagefault.yuki.persistence.JooqContextRepository;
+import app.pagefault.yuki.persistence.JooqConversationRepository;
 import app.pagefault.yuki.persistence.JooqCreditRepository;
+import app.pagefault.yuki.persistence.JooqFolderRepository;
 import app.pagefault.yuki.persistence.JooqModelCatalogRepository;
+import app.pagefault.yuki.persistence.JooqOutboxRepository;
 import app.pagefault.yuki.persistence.JooqUserAccountRepository;
 import app.pagefault.yuki.persistence.JooqUserSessionRepository;
 import org.jooq.DSLContext;
@@ -21,6 +35,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
@@ -89,6 +104,55 @@ public class ApiCoreConfig {
     @Bean
     public CreditRepository creditRepository(DSLContext dsl) {
         return new JooqCreditRepository(dsl);
+    }
+
+    @Bean
+    public FolderRepository folderRepository(DSLContext dsl) {
+        return new JooqFolderRepository(dsl);
+    }
+
+    @Bean
+    public ConversationRepository conversationRepository(DSLContext dsl) {
+        return new JooqConversationRepository(dsl);
+    }
+
+    @Bean
+    public AgentRunRepository agentRunRepository(DSLContext dsl) {
+        return new JooqAgentRunRepository(dsl);
+    }
+
+    @Bean
+    public ContextRepository contextRepository(DSLContext dsl) {
+        return new JooqContextRepository(dsl);
+    }
+
+    @Bean
+    public OutboxRepository outboxRepository(DSLContext dsl) {
+        return new JooqOutboxRepository(dsl);
+    }
+
+    @Bean
+    public RunCancellationPort apiRunCancellationPort(StringRedisTemplate redis, RedisKeys keys) {
+        return new ApiRunCancellationPort(redis, keys);
+    }
+
+    @Bean
+    public ContextItemCodec contextItemCodec(ObjectMapper mapper) {
+        return new ContextItemCodec(mapper);
+    }
+
+    @Bean
+    public ConversationService conversationService(
+            FolderRepository folders,
+            ConversationRepository conversations,
+            AgentRunRepository runs,
+            ContextRepository contexts,
+            OutboxRepository outbox,
+            RunCancellationPort cancellationPort,
+            ContextItemCodec codec,
+            ObjectMapper mapper) {
+        return new ConversationService(
+                folders, conversations, runs, contexts, outbox, cancellationPort, codec, mapper);
     }
 
     @Bean
