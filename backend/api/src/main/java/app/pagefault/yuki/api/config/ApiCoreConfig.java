@@ -7,6 +7,7 @@ import app.pagefault.yuki.api.auth.JwtService;
 import app.pagefault.yuki.api.auth.PasswordHasher;
 import app.pagefault.yuki.api.conversation.ApiRunCancellationPort;
 import app.pagefault.yuki.api.conversation.ConversationService;
+import app.pagefault.yuki.api.stream.ApiRunEventPublisher;
 import app.pagefault.yuki.common.crypto.CredentialCipher;
 import app.pagefault.yuki.common.redis.RedisKeys;
 import app.pagefault.yuki.domain.account.AdminAccountRepository;
@@ -15,11 +16,20 @@ import app.pagefault.yuki.domain.account.UserSessionRepository;
 import app.pagefault.yuki.domain.agent.AgentRunRepository;
 import app.pagefault.yuki.domain.agent.ContextRepository;
 import app.pagefault.yuki.domain.agent.RunCancellationPort;
+import app.pagefault.yuki.domain.agent.RunEventPublisher;
 import app.pagefault.yuki.domain.billing.CreditRepository;
 import app.pagefault.yuki.domain.catalog.ModelCatalogRepository;
 import app.pagefault.yuki.domain.conversation.ConversationRepository;
 import app.pagefault.yuki.domain.conversation.FolderRepository;
+import app.pagefault.yuki.domain.desktop.DesktopProvider;
 import app.pagefault.yuki.domain.outbox.OutboxRepository;
+import app.pagefault.yuki.domain.workspace.ObjectStoragePort;
+import app.pagefault.yuki.domain.workspace.WorkspaceFileSystem;
+import app.pagefault.yuki.domain.workspace.WorkspaceNodeRepository;
+import app.pagefault.yuki.execution.desktop.DisabledDesktopProvider;
+import app.pagefault.yuki.execution.workspace.InMemoryObjectStorage;
+import app.pagefault.yuki.execution.workspace.ManagedWorkspaceFileSystem;
+import app.pagefault.yuki.execution.workspace.S3ObjectStorage;
 import app.pagefault.yuki.persistence.JooqAdminAccountRepository;
 import app.pagefault.yuki.persistence.JooqAgentRunRepository;
 import app.pagefault.yuki.persistence.JooqContextRepository;
@@ -30,6 +40,7 @@ import app.pagefault.yuki.persistence.JooqModelCatalogRepository;
 import app.pagefault.yuki.persistence.JooqOutboxRepository;
 import app.pagefault.yuki.persistence.JooqUserAccountRepository;
 import app.pagefault.yuki.persistence.JooqUserSessionRepository;
+import app.pagefault.yuki.persistence.JooqWorkspaceNodeRepository;
 import org.jooq.DSLContext;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationRunner;
@@ -129,6 +140,44 @@ public class ApiCoreConfig {
     @Bean
     public OutboxRepository outboxRepository(DSLContext dsl) {
         return new JooqOutboxRepository(dsl);
+    }
+
+    @Bean
+    public WorkspaceNodeRepository workspaceNodeRepository(DSLContext dsl) {
+        return new JooqWorkspaceNodeRepository(dsl);
+    }
+
+    @Bean
+    public ObjectStoragePort apiObjectStorage(
+            @Value("${yuki.workspace.storage:s3}") String storageMode,
+            @Value("${yuki.s3.endpoint:http://localhost:9000}") String endpoint,
+            @Value("${yuki.s3.region:us-east-1}") String region,
+            @Value("${yuki.s3.access-key:yuki}") String accessKey,
+            @Value("${yuki.s3.secret-key:yukirustfssecret}") String secretKey,
+            @Value("${yuki.s3.bucket:yuki-workspaces}") String bucket) {
+        if ("memory".equalsIgnoreCase(storageMode)) {
+            return new InMemoryObjectStorage();
+        }
+        return new S3ObjectStorage(endpoint, region, accessKey, secretKey, bucket);
+    }
+
+    @Bean
+    public RunEventPublisher apiRunEventPublisher(StringRedisTemplate redis, RedisKeys keys) {
+        return new ApiRunEventPublisher(redis, keys);
+    }
+
+    @Bean
+    public WorkspaceFileSystem workspaceFileSystem(
+            WorkspaceNodeRepository repository,
+            ObjectStoragePort objectStorage,
+            RunEventPublisher eventPublisher,
+            ObjectMapper mapper) {
+        return new ManagedWorkspaceFileSystem(repository, objectStorage, eventPublisher, mapper);
+    }
+
+    @Bean
+    public DesktopProvider desktopProvider() {
+        return new DisabledDesktopProvider();
     }
 
     @Bean
