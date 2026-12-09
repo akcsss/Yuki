@@ -1,10 +1,10 @@
 package app.pagefault.yuki.worker.config;
 
-import app.pagefault.yuki.worker.dispatch.ConversationWorkflowDispatcher;
-import app.pagefault.yuki.worker.dispatch.TemporalConversationDispatcher;
-import app.pagefault.yuki.worker.temporal.ConversationLoopActivities;
-import app.pagefault.yuki.worker.temporal.ConversationLoopWorkflowImpl;
-import app.pagefault.yuki.worker.temporal.ConversationWorkflowIds;
+import app.pagefault.yuki.worker.dispatch.AssistantWorkflowDispatcher;
+import app.pagefault.yuki.worker.dispatch.TemporalAssistantDispatcher;
+import app.pagefault.yuki.worker.temporal.AssistantLoopActivities;
+import app.pagefault.yuki.worker.temporal.AssistantLoopWorkflowImpl;
+import app.pagefault.yuki.worker.temporal.AssistantWorkflowIds;
 import io.temporal.client.WorkflowClient;
 import io.temporal.client.WorkflowClientOptions;
 import io.temporal.serviceclient.WorkflowServiceStubs;
@@ -48,22 +48,22 @@ public class TemporalWorkerConfig {
     @Bean
     public WorkerFactory temporalWorkerFactory(
             WorkflowClient client,
-            ConversationLoopActivities activities,
+            AssistantLoopActivities activities,
             @Value("${yuki.temporal.auto-start:true}") boolean autoStart) {
         this.workerFactory = WorkerFactory.newInstance(client);
-        Worker worker = workerFactory.newWorker(ConversationWorkflowIds.TASK_QUEUE);
-        worker.registerWorkflowImplementationTypes(ConversationLoopWorkflowImpl.class);
+        Worker worker = workerFactory.newWorker(AssistantWorkflowIds.TASK_QUEUE);
+        worker.registerWorkflowImplementationTypes(AssistantLoopWorkflowImpl.class);
         worker.registerActivitiesImplementations(activities);
         if (autoStart) {
             workerFactory.start();
-            log.info("Temporal Worker started on task queue {}", ConversationWorkflowIds.TASK_QUEUE);
+            log.info("Temporal Worker started on task queue {}", AssistantWorkflowIds.TASK_QUEUE);
         }
         return this.workerFactory;
     }
 
     @Bean
-    public ConversationWorkflowDispatcher conversationWorkflowDispatcher(WorkflowClient client) {
-        return new TemporalConversationDispatcher(client);
+    public AssistantWorkflowDispatcher assistantWorkflowDispatcher(WorkflowClient client) {
+        return new TemporalAssistantDispatcher(client);
     }
 
     @PreDestroy
