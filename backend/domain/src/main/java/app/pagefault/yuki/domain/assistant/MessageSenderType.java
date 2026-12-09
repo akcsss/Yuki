@@ -1,16 +1,16 @@
-package app.pagefault.yuki.domain.conversation;
+package app.pagefault.yuki.domain.assistant;
 
 import app.pagefault.yuki.domain.shared.WireEnum;
 import app.pagefault.yuki.domain.shared.WireEnums;
 
-public enum MessageRole implements WireEnum {
+public enum MessageSenderType implements WireEnum {
     USER("user"),
-    ASSISTANT("assistant"),
+    SEND_MESSAGE_TOOL("send_message_tool"),
     SYSTEM("system");
 
     private final String wireValue;
 
-    MessageRole(String wireValue) {
+    MessageSenderType(String wireValue) {
         this.wireValue = wireValue;
     }
 
@@ -19,7 +19,7 @@ public enum MessageRole implements WireEnum {
         return wireValue;
     }
 
-    public static MessageRole fromWire(String raw) {
-        return WireEnums.fromWire(MessageRole.class, raw);
+    public static MessageSenderType fromWire(String raw) {
+        return WireEnums.fromWire(MessageSenderType.class, raw);
     }
 }
