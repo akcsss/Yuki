@@ -15,6 +15,7 @@ import app.pagefault.yuki.persistence.jooq.tables.CoreMemoryRevisions.CoreMemory
 import app.pagefault.yuki.persistence.jooq.tables.CreditReservations.CreditReservationsPath;
 import app.pagefault.yuki.persistence.jooq.tables.EpisodicMemories.EpisodicMemoriesPath;
 import app.pagefault.yuki.persistence.jooq.tables.Messages.MessagesPath;
+import app.pagefault.yuki.persistence.jooq.tables.ToolApprovals.ToolApprovalsPath;
 import app.pagefault.yuki.persistence.jooq.tables.ToolCalls.ToolCallsPath;
 import app.pagefault.yuki.persistence.jooq.tables.UserAccounts.UserAccountsPath;
 import app.pagefault.yuki.persistence.jooq.tables.records.AgentRunsRecord;
@@ -357,6 +358,19 @@ public class AgentRuns extends TableImpl<AgentRunsRecord> {
             _messages = new MessagesPath(this, null, Keys.MESSAGES__MESSAGES_RUN_ID_FKEY.getInverseKey());
 
         return _messages;
+    }
+
+    private transient ToolApprovalsPath _toolApprovals;
+
+    /**
+     * Get the implicit to-many join path to the
+     * <code>public.tool_approvals</code> table
+     */
+    public ToolApprovalsPath toolApprovals() {
+        if (_toolApprovals == null)
+            _toolApprovals = new ToolApprovalsPath(this, null, Keys.TOOL_APPROVALS__TOOL_APPROVALS_RUN_ID_FKEY.getInverseKey());
+
+        return _toolApprovals;
     }
 
     private transient ToolCallsPath _toolCalls;

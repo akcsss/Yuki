@@ -15,6 +15,9 @@ import app.pagefault.yuki.domain.desktop.DesktopStatus;
 import app.pagefault.yuki.domain.memory.CoreMemoryAuthor;
 import app.pagefault.yuki.domain.memory.EpochSummaryStatus;
 import app.pagefault.yuki.domain.shared.JsonObject;
+import app.pagefault.yuki.domain.tool.ReviewDecisionType;
+import app.pagefault.yuki.domain.tool.RiskLevel;
+import app.pagefault.yuki.domain.tool.ToolApprovalStatus;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
@@ -74,6 +77,15 @@ class AgentDomainContractsTests {
         }
         for (DesktopStatus status : DesktopStatus.values()) {
             assertThat(DesktopStatus.fromWire(status.wireValue())).isEqualTo(status);
+        }
+        for (ReviewDecisionType decision : ReviewDecisionType.values()) {
+            assertThat(ReviewDecisionType.fromWire(decision.wireValue())).isEqualTo(decision);
+        }
+        for (RiskLevel level : RiskLevel.values()) {
+            assertThat(RiskLevel.fromWire(level.wireValue())).isEqualTo(level);
+        }
+        for (ToolApprovalStatus status : ToolApprovalStatus.values()) {
+            assertThat(ToolApprovalStatus.fromWire(status.wireValue())).isEqualTo(status);
         }
 
         assertThat(AgentRunStatus.RUNNING.isTerminal()).isFalse();
