@@ -24,6 +24,8 @@ import app.pagefault.yuki.domain.billing.CreditRepository;
 import app.pagefault.yuki.domain.catalog.ModelCatalogRepository;
 import app.pagefault.yuki.domain.llm.LlmClient;
 import app.pagefault.yuki.domain.llm.RateLimitPort;
+import app.pagefault.yuki.domain.media.MediaAssetRepository;
+import app.pagefault.yuki.domain.media.MediaStoragePort;
 import app.pagefault.yuki.domain.outbox.OutboxRepository;
 import app.pagefault.yuki.domain.tool.ToolAvcEvaluator;
 import app.pagefault.yuki.domain.tool.ToolCallRepository;
@@ -33,6 +35,9 @@ import app.pagefault.yuki.domain.tool.ToolReviewer;
 import app.pagefault.yuki.domain.workspace.ObjectStoragePort;
 import app.pagefault.yuki.domain.workspace.WorkspaceFileSystem;
 import app.pagefault.yuki.domain.workspace.WorkspaceNodeRepository;
+import app.pagefault.yuki.execution.media.InMemoryMediaStorage;
+import app.pagefault.yuki.execution.media.S3MediaStorage;
+import app.pagefault.yuki.execution.media.StorageMediaHydrator;
 import app.pagefault.yuki.execution.tool.DefaultToolDispatcher;
 import app.pagefault.yuki.execution.tool.DefaultToolRegistry;
 import app.pagefault.yuki.execution.tool.SendMessageTool;
@@ -44,6 +49,7 @@ import app.pagefault.yuki.persistence.JooqAgentRunRepository;
 import app.pagefault.yuki.persistence.JooqAssistantRepository;
 import app.pagefault.yuki.persistence.JooqContextRepository;
 import app.pagefault.yuki.persistence.JooqCreditRepository;
+import app.pagefault.yuki.persistence.JooqMediaAssetRepository;
 import app.pagefault.yuki.persistence.JooqModelCatalogRepository;
 import app.pagefault.yuki.persistence.JooqOutboxRepository;
 import app.pagefault.yuki.persistence.JooqToolApprovalRepository;
@@ -181,9 +187,29 @@ public class WorkerCoreConfig {
     }
 
     @Bean
+    public MediaAssetRepository mediaAssetRepository(DSLContext dsl) {
+        return new JooqMediaAssetRepository(dsl);
+    }
+
+    @Bean
+    public MediaStoragePort workerMediaStorage(
+            @Value("${yuki.workspace.storage:s3}") String storageMode,
+            @Value("${yuki.s3.endpoint:http://localhost:9000}") String endpoint,
+            @Value("${yuki.s3.public-endpoint:${yuki.s3.endpoint:http://localhost:9000}}") String publicEndpoint,
+            @Value("${yuki.s3.region:us-east-1}") String region,
+            @Value("${yuki.s3.access-key:rustfsadmin}") String accessKey,
+            @Value("${yuki.s3.secret-key:rustfsadmin}") String secretKey,
+            @Value("${yuki.s3.bucket:yuki-data}") String bucket) {
+        if ("memory".equalsIgnoreCase(storageMode)) {
+            return new InMemoryMediaStorage();
+        }
+        return new S3MediaStorage(endpoint, publicEndpoint, region, accessKey, secretKey, bucket);
+    }
+
+    @Bean
     @ConditionalOnMissingBean
-    public MediaHydrator mediaHydrator() {
-        return MediaHydrator.empty();
+    public MediaHydrator mediaHydrator(MediaAssetRepository mediaAssets, MediaStoragePort mediaStorage) {
+        return new StorageMediaHydrator(mediaAssets, mediaStorage);
     }
 
     @Bean

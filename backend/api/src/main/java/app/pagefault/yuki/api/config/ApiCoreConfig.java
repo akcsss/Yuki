@@ -7,6 +7,7 @@ import app.pagefault.yuki.api.auth.AuthService;
 import app.pagefault.yuki.api.auth.JwtService;
 import app.pagefault.yuki.api.auth.PasswordHasher;
 import app.pagefault.yuki.api.conversation.ApiRunCancellationPort;
+import app.pagefault.yuki.api.media.MediaService;
 import app.pagefault.yuki.api.ws.ApiWsEventPublisher;
 import app.pagefault.yuki.api.ws.UserWsHub;
 import app.pagefault.yuki.api.ws.YukiWebSocketHandler;
@@ -25,6 +26,8 @@ import app.pagefault.yuki.domain.assistant.AssistantTemplateRepository;
 import app.pagefault.yuki.domain.billing.CreditRepository;
 import app.pagefault.yuki.domain.catalog.ModelCatalogRepository;
 import app.pagefault.yuki.domain.desktop.DesktopProvider;
+import app.pagefault.yuki.domain.media.MediaAssetRepository;
+import app.pagefault.yuki.domain.media.MediaStoragePort;
 import app.pagefault.yuki.domain.outbox.OutboxRepository;
 import app.pagefault.yuki.domain.tool.ToolApprovalRepository;
 import app.pagefault.yuki.domain.tool.ToolRegistry;
@@ -32,6 +35,8 @@ import app.pagefault.yuki.domain.workspace.ObjectStoragePort;
 import app.pagefault.yuki.domain.workspace.WorkspaceFileSystem;
 import app.pagefault.yuki.domain.workspace.WorkspaceNodeRepository;
 import app.pagefault.yuki.execution.desktop.DisabledDesktopProvider;
+import app.pagefault.yuki.execution.media.InMemoryMediaStorage;
+import app.pagefault.yuki.execution.media.S3MediaStorage;
 import app.pagefault.yuki.execution.tool.DefaultToolRegistry;
 import app.pagefault.yuki.execution.tool.SendMessageTool;
 import app.pagefault.yuki.execution.workspace.InMemoryObjectStorage;
@@ -44,6 +49,7 @@ import app.pagefault.yuki.persistence.JooqAssistantRepository;
 import app.pagefault.yuki.persistence.JooqAssistantTemplateRepository;
 import app.pagefault.yuki.persistence.JooqContextRepository;
 import app.pagefault.yuki.persistence.JooqCreditRepository;
+import app.pagefault.yuki.persistence.JooqMediaAssetRepository;
 import app.pagefault.yuki.persistence.JooqModelCatalogRepository;
 import app.pagefault.yuki.persistence.JooqOutboxRepository;
 import app.pagefault.yuki.persistence.JooqToolApprovalRepository;
@@ -167,6 +173,43 @@ public class ApiCoreConfig {
     @Bean
     public WorkspaceNodeRepository workspaceNodeRepository(DSLContext dsl) {
         return new JooqWorkspaceNodeRepository(dsl);
+    }
+
+    @Bean
+    public MediaAssetRepository mediaAssetRepository(DSLContext dsl) {
+        return new JooqMediaAssetRepository(dsl);
+    }
+
+    @Bean
+    public MediaStoragePort apiMediaStorage(
+            @Value("${yuki.workspace.storage:s3}") String storageMode,
+            @Value("${yuki.s3.endpoint:http://localhost:9000}") String endpoint,
+            @Value("${yuki.s3.public-endpoint:${yuki.s3.endpoint:http://localhost:9000}}") String publicEndpoint,
+            @Value("${yuki.s3.region:us-east-1}") String region,
+            @Value("${yuki.s3.access-key:yuki}") String accessKey,
+            @Value("${yuki.s3.secret-key:yukirustfssecret}") String secretKey,
+            @Value("${yuki.s3.bucket:yuki-data}") String bucket) {
+        if ("memory".equalsIgnoreCase(storageMode)) {
+            return new InMemoryMediaStorage();
+        }
+        return new S3MediaStorage(endpoint, publicEndpoint, region, accessKey, secretKey, bucket);
+    }
+
+    @Bean
+    public MediaService mediaService(
+            MediaAssetRepository repository,
+            MediaStoragePort storage,
+            @Value("${yuki.media.part-bytes:5242880}") int partBytes,
+            @Value("${yuki.media.upload-part-ttl-seconds:900}") long uploadPartTtlSeconds,
+            @Value("${yuki.media.download-ttl-seconds:900}") long downloadTtlSeconds,
+            Clock clock) {
+        return new MediaService(
+                repository,
+                storage,
+                partBytes,
+                Duration.ofSeconds(uploadPartTtlSeconds),
+                Duration.ofSeconds(downloadTtlSeconds),
+                clock);
     }
 
     @Bean
