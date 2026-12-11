@@ -9,24 +9,34 @@ import app.pagefault.yuki.agent.context.ReminderBuilder;
 import app.pagefault.yuki.agent.llm.OpenAiResponsesClient;
 import app.pagefault.yuki.agent.llm.ResilientLlmGateway;
 import app.pagefault.yuki.agent.loop.AgentLoopEngine;
+import app.pagefault.yuki.agent.memory.EpochSummaryService;
+import app.pagefault.yuki.agent.memory.MemoryCurator;
 import app.pagefault.yuki.common.crypto.CredentialCipher;
 import app.pagefault.yuki.common.redis.RedisKeys;
 import app.pagefault.yuki.domain.account.UserAccountRepository;
+import app.pagefault.yuki.domain.account.UserDeviceRepository;
 import app.pagefault.yuki.domain.agent.AgentRunRepository;
 import app.pagefault.yuki.domain.agent.ContextRepository;
 import app.pagefault.yuki.domain.agent.CoreMemoryDeltaProvider;
 import app.pagefault.yuki.domain.agent.MediaHydrator;
 import app.pagefault.yuki.domain.agent.RunCancellationPort;
 import app.pagefault.yuki.domain.agent.WsEventPublisher;
-import app.pagefault.yuki.domain.tool.ToolApprovalRepository;
 import app.pagefault.yuki.domain.assistant.AssistantRepository;
+import app.pagefault.yuki.domain.assistant.AssistantScheduleRepository;
 import app.pagefault.yuki.domain.billing.CreditRepository;
 import app.pagefault.yuki.domain.catalog.ModelCatalogRepository;
 import app.pagefault.yuki.domain.llm.LlmClient;
 import app.pagefault.yuki.domain.llm.RateLimitPort;
 import app.pagefault.yuki.domain.media.MediaAssetRepository;
 import app.pagefault.yuki.domain.media.MediaStoragePort;
+import app.pagefault.yuki.domain.memory.CoreMemoryRepository;
+import app.pagefault.yuki.domain.memory.EmbeddingPort;
+import app.pagefault.yuki.domain.memory.EpisodicMemoryRepository;
+import app.pagefault.yuki.domain.memory.EpochSummaryRepository;
+import app.pagefault.yuki.domain.memory.MemorySearchPort;
+import app.pagefault.yuki.domain.memory.SummaryChunker;
 import app.pagefault.yuki.domain.outbox.OutboxRepository;
+import app.pagefault.yuki.domain.tool.ToolApprovalRepository;
 import app.pagefault.yuki.domain.tool.ToolAvcEvaluator;
 import app.pagefault.yuki.domain.tool.ToolCallRepository;
 import app.pagefault.yuki.domain.tool.ToolDispatcher;
@@ -38,6 +48,7 @@ import app.pagefault.yuki.domain.workspace.WorkspaceNodeRepository;
 import app.pagefault.yuki.execution.media.InMemoryMediaStorage;
 import app.pagefault.yuki.execution.media.S3MediaStorage;
 import app.pagefault.yuki.execution.media.StorageMediaHydrator;
+import app.pagefault.yuki.execution.memory.MemoryTools;
 import app.pagefault.yuki.execution.tool.DefaultToolDispatcher;
 import app.pagefault.yuki.execution.tool.DefaultToolRegistry;
 import app.pagefault.yuki.execution.tool.SendMessageTool;
@@ -45,17 +56,31 @@ import app.pagefault.yuki.execution.workspace.InMemoryObjectStorage;
 import app.pagefault.yuki.execution.workspace.ManagedWorkspaceFileSystem;
 import app.pagefault.yuki.execution.workspace.S3ObjectStorage;
 import app.pagefault.yuki.execution.workspace.WorkspaceTools;
+import app.pagefault.yuki.memory.CoreMemoryDeltaService;
+import app.pagefault.yuki.memory.ElasticsearchMemoryClient;
+import app.pagefault.yuki.memory.EmbeddingCachePort;
+import app.pagefault.yuki.memory.HybridMemoryRetriever;
+import app.pagefault.yuki.memory.MarkdownSummaryChunker;
+import app.pagefault.yuki.memory.OpenAiEmbeddingClient;
 import app.pagefault.yuki.persistence.JooqAgentRunRepository;
 import app.pagefault.yuki.persistence.JooqAssistantRepository;
+import app.pagefault.yuki.persistence.JooqAssistantScheduleRepository;
 import app.pagefault.yuki.persistence.JooqContextRepository;
+import app.pagefault.yuki.persistence.JooqCoreMemoryRepository;
 import app.pagefault.yuki.persistence.JooqCreditRepository;
+import app.pagefault.yuki.persistence.JooqEpisodicMemoryRepository;
+import app.pagefault.yuki.persistence.JooqEpochSummaryRepository;
 import app.pagefault.yuki.persistence.JooqMediaAssetRepository;
 import app.pagefault.yuki.persistence.JooqModelCatalogRepository;
 import app.pagefault.yuki.persistence.JooqOutboxRepository;
 import app.pagefault.yuki.persistence.JooqToolApprovalRepository;
 import app.pagefault.yuki.persistence.JooqToolCallRepository;
 import app.pagefault.yuki.persistence.JooqUserAccountRepository;
+import app.pagefault.yuki.persistence.JooqUserDeviceRepository;
 import app.pagefault.yuki.persistence.JooqWorkspaceNodeRepository;
+import app.pagefault.yuki.worker.memory.RedisEmbeddingCache;
+import app.pagefault.yuki.worker.push.ExpoPushDeliveryClient;
+import app.pagefault.yuki.worker.push.PushDeliveryClient;
 import app.pagefault.yuki.worker.stream.RedisRunCancellationPort;
 import app.pagefault.yuki.worker.stream.RedisWsEventPublisher;
 import app.pagefault.yuki.worker.temporal.AssistantLoopActivities;
@@ -104,8 +129,33 @@ public class WorkerCoreConfig {
     }
 
     @Bean
+    public UserDeviceRepository userDeviceRepository(DSLContext dsl) {
+        return new JooqUserDeviceRepository(dsl);
+    }
+
+    @Bean
     public AssistantRepository assistantRepository(DSLContext dsl) {
         return new JooqAssistantRepository(dsl);
+    }
+
+    @Bean
+    public AssistantScheduleRepository assistantScheduleRepository(DSLContext dsl) {
+        return new JooqAssistantScheduleRepository(dsl);
+    }
+
+    @Bean
+    public CoreMemoryRepository coreMemoryRepository(DSLContext dsl) {
+        return new JooqCoreMemoryRepository(dsl);
+    }
+
+    @Bean
+    public EpisodicMemoryRepository episodicMemoryRepository(DSLContext dsl) {
+        return new JooqEpisodicMemoryRepository(dsl);
+    }
+
+    @Bean
+    public EpochSummaryRepository epochSummaryRepository(DSLContext dsl) {
+        return new JooqEpochSummaryRepository(dsl);
     }
 
     @Bean
@@ -213,9 +263,90 @@ public class WorkerCoreConfig {
     }
 
     @Bean
-    @ConditionalOnMissingBean
-    public CoreMemoryDeltaProvider coreMemoryDeltaProvider() {
-        return CoreMemoryDeltaProvider.empty();
+    public EmbeddingCachePort embeddingCachePort(StringRedisTemplate redis, RedisKeys keys) {
+        return new RedisEmbeddingCache(redis, keys);
+    }
+
+    @Bean
+    public EmbeddingPort embeddingPort(
+            @Value("${yuki.embedding.base-url:}") String baseUrl,
+            @Value("${yuki.embedding.api-key:}") String apiKey,
+            @Value("${yuki.embedding.model:text-embedding-3-small}") String model,
+            @Value("${yuki.embedding.dims:1536}") int dims,
+            EmbeddingCachePort cache) {
+        if (apiKey == null || apiKey.isBlank()) {
+            return EmbeddingPort.noop();
+        }
+        return new OpenAiEmbeddingClient(baseUrl, apiKey, model, dims, cache);
+    }
+
+    @Bean
+    public ElasticsearchMemoryClient elasticsearchMemoryClient(
+            @Value("${yuki.elasticsearch.enabled:false}") boolean enabled,
+            @Value("${yuki.elasticsearch.url:http://localhost:9200}") String url,
+            @Value("${yuki.elasticsearch.username:}") String username,
+            @Value("${yuki.elasticsearch.password:}") String password) {
+        if (!enabled || url == null || url.isBlank()) {
+            return null;
+        }
+        return new ElasticsearchMemoryClient(url, username, password);
+    }
+
+    @Bean
+    public MemorySearchPort memorySearchPort(
+            ObjectProvider<ElasticsearchMemoryClient> esClientProvider,
+            EmbeddingPort embeddingPort,
+            EpisodicMemoryRepository episodicRepo,
+            EpochSummaryRepository summaryRepo,
+            ContextRepository contextRepo) {
+        return new HybridMemoryRetriever(
+                esClientProvider.getIfAvailable(), embeddingPort, episodicRepo, summaryRepo, contextRepo);
+    }
+
+    @Bean
+    public SummaryChunker summaryChunker() {
+        return new MarkdownSummaryChunker();
+    }
+
+    @Bean
+    public CoreMemoryDeltaProvider coreMemoryDeltaProvider(CoreMemoryRepository coreMemoryRepository) {
+        return new CoreMemoryDeltaService(coreMemoryRepository);
+    }
+
+    @Bean
+    public MemoryCurator memoryCurator(
+            LlmClient llmClient,
+            AssistantRepository assistants,
+            ContextRepository contexts,
+            CoreMemoryRepository coreMemory,
+            EpisodicMemoryRepository episodicMemory,
+            OutboxRepository outbox,
+            ObjectMapper mapper) {
+        return new MemoryCurator(llmClient, assistants, contexts, coreMemory, episodicMemory, outbox, mapper);
+    }
+
+    @Bean
+    public EpochSummaryService epochSummaryService(
+            LlmClient llmClient,
+            AssistantRepository assistants,
+            ContextRepository contexts,
+            EpochSummaryRepository summaries,
+            SummaryChunker chunker,
+            OutboxRepository outbox,
+            ObjectMapper mapper) {
+        return new EpochSummaryService(llmClient, assistants, contexts, summaries, chunker, outbox, mapper);
+    }
+
+    @Bean
+    public PushDeliveryClient pushDeliveryClient(
+            @Value("${yuki.push.enabled:false}") boolean enabled,
+            @Value("${yuki.push.expo-url:https://exp.host/--/api/v2/push/send}") String expoUrl,
+            @Value("${yuki.push.expo-access-token:}") String accessToken,
+            ObjectMapper mapper) {
+        if (!enabled) {
+            return PushDeliveryClient.noop();
+        }
+        return new ExpoPushDeliveryClient(expoUrl, accessToken, mapper);
     }
 
     @Bean
@@ -252,6 +383,8 @@ public class WorkerCoreConfig {
     @Bean
     public ToolRegistry workerToolRegistry(
             AssistantRepository assistantRepository,
+            CoreMemoryRepository coreMemoryRepository,
+            MemorySearchPort memorySearchPort,
             WsEventPublisher wsPublisher,
             OutboxRepository outboxRepository,
             WorkspaceFileSystem workspaceFileSystem,
@@ -259,6 +392,7 @@ public class WorkerCoreConfig {
         DefaultToolRegistry registry = new DefaultToolRegistry();
         registry.register(new SendMessageTool(assistantRepository, wsPublisher, outboxRepository, mapper));
         WorkspaceTools.registerAll(registry, workspaceFileSystem, mapper);
+        MemoryTools.registerAll(registry, coreMemoryRepository, memorySearchPort, mapper);
         return registry;
     }
 
