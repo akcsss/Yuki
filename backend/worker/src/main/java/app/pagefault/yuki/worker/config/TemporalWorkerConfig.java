@@ -15,6 +15,7 @@ import app.pagefault.yuki.worker.temporal.AssistantWorkflowIds;
 import app.pagefault.yuki.worker.temporal.ScheduleTriggerActivities;
 import app.pagefault.yuki.worker.temporal.ScheduleTriggerActivitiesImpl;
 import app.pagefault.yuki.worker.temporal.ScheduleTriggerWorkflowImpl;
+import app.pagefault.yuki.worker.temporal.SubAgentWorkflowImpl;
 import io.temporal.client.WorkflowClient;
 import io.temporal.client.WorkflowClientOptions;
 import io.temporal.client.schedules.ScheduleClient;
@@ -102,7 +103,8 @@ public class TemporalWorkerConfig {
         Worker worker = workerFactory.newWorker(AssistantWorkflowIds.TASK_QUEUE);
         worker.registerWorkflowImplementationTypes(
                 AssistantLoopWorkflowImpl.class,
-                ScheduleTriggerWorkflowImpl.class);
+                ScheduleTriggerWorkflowImpl.class,
+                SubAgentWorkflowImpl.class);
         worker.registerActivitiesImplementations(assistantLoopActivities, scheduleTriggerActivities);
         if (autoStart) {
             workerFactory.start();
