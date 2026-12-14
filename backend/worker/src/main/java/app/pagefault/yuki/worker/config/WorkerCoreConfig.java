@@ -19,6 +19,7 @@ import app.pagefault.yuki.audit.archive.RustFsArchiveWriter;
 import app.pagefault.yuki.audit.clickhouse.ClickHouseConfig;
 import app.pagefault.yuki.audit.clickhouse.ClickHouseTelemetryWriter;
 import app.pagefault.yuki.common.crypto.CredentialCipher;
+import app.pagefault.yuki.common.crypto.EncryptedSecret;
 import app.pagefault.yuki.common.redis.RedisKeys;
 import app.pagefault.yuki.domain.account.UserAccountRepository;
 import app.pagefault.yuki.domain.account.UserDeviceRepository;
@@ -34,6 +35,8 @@ import app.pagefault.yuki.domain.audit.AuditEventRepository;
 import app.pagefault.yuki.domain.audit.RiskPolicyRepository;
 import app.pagefault.yuki.domain.billing.CreditRepository;
 import app.pagefault.yuki.domain.catalog.ModelCatalogRepository;
+import app.pagefault.yuki.domain.catalog.ModelProvider;
+import app.pagefault.yuki.domain.catalog.ProviderModel;
 import app.pagefault.yuki.domain.llm.LlmClient;
 import app.pagefault.yuki.domain.llm.RateLimitPort;
 import app.pagefault.yuki.domain.mcp.McpServerRepository;
@@ -46,6 +49,9 @@ import app.pagefault.yuki.domain.memory.EpochSummaryRepository;
 import app.pagefault.yuki.domain.memory.MemorySearchPort;
 import app.pagefault.yuki.domain.memory.SummaryChunker;
 import app.pagefault.yuki.domain.outbox.OutboxRepository;
+import app.pagefault.yuki.domain.settings.SystemSettings;
+import app.pagefault.yuki.domain.settings.SystemSettingsRepository;
+import app.pagefault.yuki.domain.shared.ReasoningEffort;
 import app.pagefault.yuki.domain.telemetry.TelemetryPublisher;
 import app.pagefault.yuki.domain.tool.ProgramRuntimeClient;
 import app.pagefault.yuki.domain.tool.ProgramStepRepository;
@@ -96,12 +102,14 @@ import app.pagefault.yuki.persistence.JooqModelCatalogRepository;
 import app.pagefault.yuki.persistence.JooqOutboxRepository;
 import app.pagefault.yuki.persistence.JooqProgramStepRepository;
 import app.pagefault.yuki.persistence.JooqRiskPolicyRepository;
+import app.pagefault.yuki.persistence.JooqSystemSettingsRepository;
 import app.pagefault.yuki.persistence.JooqToolApprovalRepository;
 import app.pagefault.yuki.persistence.JooqToolCallRepository;
 import app.pagefault.yuki.persistence.JooqUserAccountRepository;
 import app.pagefault.yuki.persistence.JooqUserDeviceRepository;
 import app.pagefault.yuki.persistence.JooqWorkspaceNodeRepository;
 import app.pagefault.yuki.worker.cache.WorkerCachedModelCatalogRepository;
+import app.pagefault.yuki.worker.cache.WorkerCachedSystemSettingsRepository;
 import app.pagefault.yuki.worker.memory.RedisEmbeddingCache;
 import app.pagefault.yuki.worker.observability.OtelTemporalContextPropagator;
 import app.pagefault.yuki.worker.observability.YukiMetrics;
@@ -133,6 +141,7 @@ import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.List;
 
 @Configuration
 public class WorkerCoreConfig {
@@ -227,10 +236,18 @@ public class WorkerCoreConfig {
     }
 
     @Bean
+    public WorkerCachedSystemSettingsRepository systemSettingsRepository(DSLContext dsl, ObjectMapper mapper) {
+        return new WorkerCachedSystemSettingsRepository(
+                new JooqSystemSettingsRepository(dsl, mapper),
+                Duration.ofSeconds(60));
+    }
+
+    @Bean
     public ApplicationRunner workerCacheInvalidationSubscriber(
             org.springframework.data.redis.listener.RedisMessageListenerContainer listenerContainer,
             RedisKeys keys,
             WorkerCachedModelCatalogRepository cachedCatalog,
+            WorkerCachedSystemSettingsRepository cachedSettings,
             ObjectMapper mapper) {
         return args -> listenerContainer.addMessageListener(
                 (msg, pattern) -> {
@@ -244,6 +261,9 @@ public class WorkerCoreConfig {
                     }
                     if ("all".equals(scope) || "model_catalog".equals(scope)) {
                         cachedCatalog.invalidateLocal();
+                    }
+                    if ("all".equals(scope) || "system_settings".equals(scope)) {
+                        cachedSettings.invalidateLocal();
                     }
                 },
                 new org.springframework.data.redis.listener.ChannelTopic(keys.cacheInvalidateChannel()));
@@ -406,15 +426,46 @@ public class WorkerCoreConfig {
 
     @Bean
     public EmbeddingPort embeddingPort(
-            @Value("${yuki.embedding.base-url:}") String baseUrl,
-            @Value("${yuki.embedding.api-key:}") String apiKey,
-            @Value("${yuki.embedding.model:text-embedding-3-small}") String model,
-            @Value("${yuki.embedding.dims:1536}") int dims,
+            ModelCatalogRepository catalog,
+            SystemSettingsRepository settingsRepo,
+            CredentialCipher cipher,
+            @Value("${yuki.embedding.base-url:}") String fallbackBaseUrl,
+            @Value("${yuki.embedding.api-key:}") String fallbackApiKey,
+            @Value("${yuki.embedding.model:text-embedding-3-small}") String fallbackModel,
+            @Value("${yuki.embedding.dims:1536}") int fallbackDims,
             EmbeddingCachePort cache) {
-        if (apiKey == null || apiKey.isBlank()) {
-            return EmbeddingPort.noop();
-        }
-        return new OpenAiEmbeddingClient(baseUrl, apiKey, model, dims, cache);
+        return new OpenAiEmbeddingClient(() -> {
+            SystemSettings settings = settingsRepo.load();
+            String model = (settings.embeddingModel() != null && !settings.embeddingModel().isBlank())
+                    ? settings.embeddingModel()
+                    : fallbackModel;
+            int dims = fallbackDims > 0 ? fallbackDims : 1536;
+            ModelProvider matchedProvider = null;
+            List<ProviderModel> embeddingModels = catalog.listModels(null, "embedding", true);
+            for (ProviderModel pm : embeddingModels) {
+                if (pm.modelId().equals(model)) {
+                    if (pm.embeddingDimensions() > 0) {
+                        dims = pm.embeddingDimensions();
+                    }
+                    matchedProvider = catalog.findProviderById(pm.providerId()).orElse(null);
+                    break;
+                }
+            }
+            if (matchedProvider == null || !matchedProvider.enabled() || !matchedProvider.hasApiKey()) {
+                matchedProvider = catalog.findDefaultEnabledProvider("llm").orElse(null);
+            }
+            if (matchedProvider != null && matchedProvider.hasApiKey()) {
+                try {
+                    String key = cipher.decrypt(new EncryptedSecret(matchedProvider.apiKeyEnc(), matchedProvider.keyVersion()));
+                    return new OpenAiEmbeddingClient.EmbeddingConfig(matchedProvider.baseUrl(), key, model, dims);
+                } catch (RuntimeException ignored) {
+                }
+            }
+            if (fallbackApiKey == null || fallbackApiKey.isBlank()) {
+                return null;
+            }
+            return new OpenAiEmbeddingClient.EmbeddingConfig(fallbackBaseUrl, fallbackApiKey, model, dims);
+        }, cache);
     }
 
     @Bean
@@ -542,9 +593,28 @@ public class WorkerCoreConfig {
     @Bean
     public ToolReviewer workerToolReviewer(
             LlmClient llmClient,
-            @Value("${yuki.safety.reviewer-model:gpt-4.1-mini}") String reviewerModel,
+            SystemSettingsRepository settingsRepo,
+            @Value("${yuki.safety.reviewer-model:gpt-4.1-mini}") String fallbackReviewerModel,
             ObjectMapper mapper) {
-        return new LlmToolReviewer(llmClient, reviewerModel, mapper);
+        return new LlmToolReviewer(
+                llmClient,
+                () -> {
+                    String m = settingsRepo.load().reviewerModel();
+                    return (m == null || m.isBlank()) ? fallbackReviewerModel : m;
+                },
+                () -> parseEffort(settingsRepo.load().reviewerReasoningEffort()),
+                mapper);
+    }
+
+    private static ReasoningEffort parseEffort(String raw) {
+        if (raw == null || raw.isBlank() || "off".equalsIgnoreCase(raw) || "none".equalsIgnoreCase(raw)) {
+            return ReasoningEffort.NONE;
+        }
+        try {
+            return ReasoningEffort.fromWire(raw.trim().toLowerCase());
+        } catch (IllegalArgumentException ex) {
+            return ReasoningEffort.NONE;
+        }
     }
 
     @Bean
@@ -604,15 +674,39 @@ public class WorkerCoreConfig {
             WsEventPublisher wsPublisher,
             OutboxRepository outboxRepository,
             WorkspaceFileSystem workspaceFileSystem,
-            @Value("${yuki.tavily.api-key:}") String tavilyApiKey,
-            @Value("${yuki.tavily.endpoint:https://api.tavily.com/search}") String tavilyEndpoint,
+            ModelCatalogRepository catalog,
+            CredentialCipher cipher,
+            @Value("${yuki.tavily.api-key:}") String fallbackTavilyKey,
+            @Value("${yuki.tavily.endpoint:https://api.tavily.com/search}") String fallbackTavilyEndpoint,
             ObjectMapper mapper) {
         DefaultToolRegistry registry = new DefaultToolRegistry();
         registry.register(new SendMessageTool(assistantRepository, wsPublisher, outboxRepository, mapper));
         WorkspaceTools.registerAll(registry, workspaceFileSystem, mapper);
         MemoryTools.registerAll(registry, coreMemoryRepository, memorySearchPort, mapper);
         registry.register(new SpawnSubagentTool(mapper));
-        registry.register(new TavilySearchTool(tavilyApiKey, tavilyEndpoint, null, mapper));
+        registry.register(new TavilySearchTool(() -> {
+            ModelProvider search = catalog.findDefaultEnabledProvider("search").orElse(null);
+            if (search != null && search.hasApiKey()) {
+                try {
+                    String key = cipher.decrypt(new EncryptedSecret(search.apiKeyEnc(), search.keyVersion()));
+                    int timeout = 30;
+                    int cacheTtl = 600;
+                    try {
+                        JsonNode extra = mapper.readTree(search.extraConfig().raw());
+                        if (extra.has("timeoutSeconds") && extra.get("timeoutSeconds").isNumber()) {
+                            timeout = extra.get("timeoutSeconds").asInt();
+                        }
+                        if (extra.has("cacheTtlSeconds") && extra.get("cacheTtlSeconds").isNumber()) {
+                            cacheTtl = extra.get("cacheTtlSeconds").asInt();
+                        }
+                    } catch (RuntimeException ignored) {
+                    }
+                    return new TavilySearchTool.TavilyConfig(key, search.baseUrl(), timeout, cacheTtl);
+                } catch (RuntimeException ignored) {
+                }
+            }
+            return new TavilySearchTool.TavilyConfig(fallbackTavilyKey, fallbackTavilyEndpoint, 20, 0);
+        }, null, mapper));
         return registry;
     }
 
