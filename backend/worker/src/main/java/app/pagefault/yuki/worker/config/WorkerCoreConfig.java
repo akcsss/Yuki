@@ -37,6 +37,9 @@ import app.pagefault.yuki.domain.billing.CreditRepository;
 import app.pagefault.yuki.domain.catalog.ModelCatalogRepository;
 import app.pagefault.yuki.domain.catalog.ModelProvider;
 import app.pagefault.yuki.domain.catalog.ProviderModel;
+import app.pagefault.yuki.domain.desktop.DesktopProvider;
+import app.pagefault.yuki.domain.desktop.DesktopSandboxRepository;
+import app.pagefault.yuki.domain.desktop.DesktopTicketStore;
 import app.pagefault.yuki.domain.llm.LlmClient;
 import app.pagefault.yuki.domain.llm.RateLimitPort;
 import app.pagefault.yuki.domain.mcp.McpServerRepository;
@@ -64,6 +67,12 @@ import app.pagefault.yuki.domain.tool.ToolReviewer;
 import app.pagefault.yuki.domain.workspace.ObjectStoragePort;
 import app.pagefault.yuki.domain.workspace.WorkspaceFileSystem;
 import app.pagefault.yuki.domain.workspace.WorkspaceNodeRepository;
+import app.pagefault.yuki.execution.desktop.DesktopConfig;
+import app.pagefault.yuki.execution.desktop.DesktopTools;
+import app.pagefault.yuki.execution.desktop.DesktopWorkspaceSyncService;
+import app.pagefault.yuki.execution.desktop.DisabledDesktopProvider;
+import app.pagefault.yuki.execution.desktop.E2bDesktopProvider;
+import app.pagefault.yuki.execution.desktop.E2bHttpClient;
 import app.pagefault.yuki.execution.mcp.HttpMcpClient;
 import app.pagefault.yuki.execution.media.InMemoryMediaStorage;
 import app.pagefault.yuki.execution.media.S3MediaStorage;
@@ -94,6 +103,7 @@ import app.pagefault.yuki.persistence.JooqAuditEventRepository;
 import app.pagefault.yuki.persistence.JooqContextRepository;
 import app.pagefault.yuki.persistence.JooqCoreMemoryRepository;
 import app.pagefault.yuki.persistence.JooqCreditRepository;
+import app.pagefault.yuki.persistence.JooqDesktopSandboxRepository;
 import app.pagefault.yuki.persistence.JooqEpisodicMemoryRepository;
 import app.pagefault.yuki.persistence.JooqEpochSummaryRepository;
 import app.pagefault.yuki.persistence.JooqMcpServerRepository;
@@ -110,6 +120,8 @@ import app.pagefault.yuki.persistence.JooqUserDeviceRepository;
 import app.pagefault.yuki.persistence.JooqWorkspaceNodeRepository;
 import app.pagefault.yuki.worker.cache.WorkerCachedModelCatalogRepository;
 import app.pagefault.yuki.worker.cache.WorkerCachedSystemSettingsRepository;
+import app.pagefault.yuki.worker.desktop.IdleDesktopReaper;
+import app.pagefault.yuki.worker.desktop.RedisDesktopTicketStore;
 import app.pagefault.yuki.worker.memory.RedisEmbeddingCache;
 import app.pagefault.yuki.worker.observability.OtelTemporalContextPropagator;
 import app.pagefault.yuki.worker.observability.YukiMetrics;
@@ -667,6 +679,96 @@ public class WorkerCoreConfig {
     }
 
     @Bean
+    public DesktopSandboxRepository workerDesktopSandboxRepository(DSLContext dsl) {
+        return new JooqDesktopSandboxRepository(dsl);
+    }
+
+    @Bean
+    public DesktopTicketStore workerDesktopTicketStore(
+            StringRedisTemplate redis,
+            RedisKeys keys,
+            ObjectMapper mapper,
+            Clock clock) {
+        return new RedisDesktopTicketStore(redis, keys, mapper, clock);
+    }
+
+    @Bean
+    public DesktopConfig workerDesktopConfig(
+            @Value("${yuki.desktop.enabled:false}") boolean enabled,
+            @Value("${yuki.desktop.mode:e2b}") String mode,
+            @Value("${yuki.desktop.gateway-base-url:ws://127.0.0.1:8085}") String gatewayBaseUrl,
+            @Value("${yuki.desktop.e2b.api-base-url:https://api.e2b.app}") String e2bApiBaseUrl,
+            @Value("${yuki.desktop.e2b.api-key:}") String e2bApiKey,
+            @Value("${yuki.desktop.e2b.template-id:yuki-desktop-v1}") String e2bTemplateId,
+            @Value("${yuki.desktop.e2b.sandbox-domain:e2b.app}") String e2bSandboxDomain,
+            @Value("${yuki.desktop.local.daemon-base-url:http://127.0.0.1:6080}") String localDaemonBaseUrl,
+            @Value("${yuki.desktop.local.traffic-token:}") String localTrafficToken,
+            @Value("${yuki.desktop.local.vnc-password:yukivnc8}") String localVncPassword,
+            @Value("${yuki.desktop.sandbox-timeout-seconds:900}") long sandboxTimeoutSeconds,
+            @Value("${yuki.desktop.ticket-ttl-seconds:600}") long ticketTtlSeconds,
+            @Value("${yuki.desktop.proxy-url:}") String proxyUrl,
+            @Value("${yuki.desktop.restic.enabled:false}") boolean resticEnabled,
+            @Value("${yuki.desktop.restic.s3-endpoint:${yuki.s3.endpoint:http://localhost:9000}}") String resticEndpoint,
+            @Value("${yuki.desktop.restic.bucket:${yuki.s3.bucket:yuki-data}}") String resticBucket,
+            @Value("${yuki.desktop.restic.access-key:${yuki.s3.access-key:rustfsadmin}}") String resticAccessKey,
+            @Value("${yuki.desktop.restic.secret-key:${yuki.s3.secret-key:rustfsadmin}}") String resticSecretKey,
+            @Value("${yuki.desktop.restic.key-prefix:desktop-backups}") String resticKeyPrefix) {
+        return new DesktopConfig(
+                enabled,
+                mode,
+                gatewayBaseUrl,
+                e2bApiBaseUrl,
+                e2bApiKey,
+                e2bTemplateId,
+                e2bSandboxDomain,
+                localDaemonBaseUrl,
+                localTrafficToken,
+                localVncPassword,
+                Duration.ofSeconds(sandboxTimeoutSeconds),
+                Duration.ofSeconds(ticketTtlSeconds),
+                proxyUrl,
+                new DesktopConfig.ResticConfig(
+                        resticEnabled,
+                        resticEndpoint,
+                        resticBucket,
+                        resticAccessKey,
+                        resticSecretKey,
+                        resticKeyPrefix));
+    }
+
+    @Bean
+    public DesktopProvider workerDesktopProvider(
+            DesktopConfig config,
+            DesktopSandboxRepository sandboxRepository,
+            DesktopTicketStore ticketStore,
+            CredentialCipher cipher,
+            WorkspaceFileSystem workspaceFileSystem,
+            ObjectMapper mapper,
+            Clock clock) {
+        if (!config.enabled()) {
+            return new DisabledDesktopProvider();
+        }
+        E2bHttpClient e2bClient = config.isLocalMode()
+                ? null
+                : new E2bHttpClient(config.e2bApiBaseUrl(), config.e2bApiKey(), config.e2bSandboxDomain(), null, mapper);
+        DesktopWorkspaceSyncService syncService = e2bClient == null
+                ? null
+                : new DesktopWorkspaceSyncService(workspaceFileSystem, e2bClient);
+        return new E2bDesktopProvider(config, sandboxRepository, ticketStore, cipher, e2bClient, syncService, clock);
+    }
+
+    @Bean
+    @ConditionalOnProperty(name = "yuki.desktop.enabled", havingValue = "true")
+    public IdleDesktopReaper idleDesktopReaper(
+            DesktopSandboxRepository sandboxRepository,
+            DesktopProvider desktopProvider,
+            DesktopConfig config,
+            @Value("${yuki.desktop.reaper-batch-limit:50}") int batchLimit,
+            Clock clock) {
+        return new IdleDesktopReaper(sandboxRepository, desktopProvider, config.sandboxTimeout(), batchLimit, clock);
+    }
+
+    @Bean
     public ToolRegistry workerToolRegistry(
             AssistantRepository assistantRepository,
             CoreMemoryRepository coreMemoryRepository,
@@ -676,6 +778,7 @@ public class WorkerCoreConfig {
             WorkspaceFileSystem workspaceFileSystem,
             ModelCatalogRepository catalog,
             CredentialCipher cipher,
+            DesktopProvider desktopProvider,
             @Value("${yuki.tavily.api-key:}") String fallbackTavilyKey,
             @Value("${yuki.tavily.endpoint:https://api.tavily.com/search}") String fallbackTavilyEndpoint,
             ObjectMapper mapper) {
@@ -684,6 +787,9 @@ public class WorkerCoreConfig {
         WorkspaceTools.registerAll(registry, workspaceFileSystem, mapper);
         MemoryTools.registerAll(registry, coreMemoryRepository, memorySearchPort, mapper);
         registry.register(new SpawnSubagentTool(mapper));
+        if (desktopProvider != null && desktopProvider.isEnabled()) {
+            DesktopTools.createAll(desktopProvider, workspaceFileSystem, mapper).forEach(registry::register);
+        }
         registry.register(new TavilySearchTool(() -> {
             ModelProvider search = catalog.findDefaultEnabledProvider("search").orElse(null);
             if (search != null && search.hasApiKey()) {
